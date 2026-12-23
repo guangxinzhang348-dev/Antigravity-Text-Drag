@@ -1,0 +1,7 @@
+{
+  "args": [],
+  "restart_policy": "on-failure",
+  "command": "INSTALLER_GENERATES_ABSOLUTE_PATH",
+  "display_name": "Windows 文字拖拽助手",
+  "description": "普通文字拖放失败时，在确认目标和草稿未变化后尝试补救粘贴，不发送。"
+}
