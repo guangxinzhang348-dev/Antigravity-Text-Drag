@@ -11,7 +11,7 @@ using System.Windows.Forms;
 namespace AntigravityTextDrag {
  // An opt-in, local, pointer-only detector. No global input hooks, keystroke
  // logging or clipboard polling. Source text is read only on a candidate drag
- // over the verified Antigravity composer. Nothing is persisted.
+ // over the verified Antigravity composer. Only bounded event codes persist.
  sealed class DropRecovery : IDisposable {
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X,Y; public POINT(Point p){X=p.X;Y=p.Y;} }
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int v);
@@ -43,55 +43,122 @@ namespace AntigravityTextDrag {
 
   sealed class Target {
    public IntPtr Window; public AutomationElement Element; public string Value; public bool NoSelection;
+   public System.Windows.Rect Bounds;
   }
-  sealed class Candidate {public Target Baseline;public string Selected;public DateTime Captured;}
+  sealed class Candidate {
+   public volatile Target Baseline; public volatile string Selected; public volatile bool TextSurface, PreRelease, SelectionBeforeRelease;
+  }
+  sealed class Verdict {
+   public Target Safe; public bool Fallback; public string Code;
+   public Verdict(Target safe,bool fallback,string code){Safe=safe;Fallback=fallback;Code=code;}
+  }
   readonly Form owner; readonly Action<string,string> offer; readonly Action<string> notice;
   readonly System.Windows.Forms.Timer timer;
-  bool enable=true, wasDown, busy, disposed, recovering;
-  int epoch; Point origin; IntPtr source; DateTime began,nextScan; Candidate candidate;
-  public bool Enabled {get{return enable;}set{enable=value;Reset(); if(value)wasDown=Left();}}
+  bool enable=true, wasDown, disposed, released, applying;
+  int workers,cycle; Point origin,releasePoint; IntPtr source,destination;
+  DateTime began,nextScan,deadline;
+  Candidate candidate,captureProgress;
+  Task<Candidate> captureTask;
+  Task<Verdict> verifyTask;
+  public bool Enabled {get{return enable;}set{enable=value;cycle++;Reset();if(value)wasDown=Left();}}
   public DropRecovery(Form f,Action<string,string> showFallback,Action<string> alert){
    owner=f;offer=showFallback;notice=alert;wasDown=Left();
-   timer=new System.Windows.Forms.Timer(){Interval=35};timer.Tick+=(s,e)=>{try{Tick();}catch{recovering=false;Reset();wasDown=Left();}};timer.Start();
+   timer=new System.Windows.Forms.Timer(){Interval=20};timer.Tick+=(s,e)=>{
+    try{Tick();}catch{Trace("tick_exception");if(released&&candidate!=null&&candidate.Selected!=null)Fallback(candidate,"tick_exception");Reset();wasDown=Left();}
+   };timer.Start();
   }
-  void Reset(){epoch++;source=IntPtr.Zero;candidate=null;nextScan=DateTime.MinValue;}
+  void Reset(){source=IntPtr.Zero;destination=IntPtr.Zero;candidate=null;captureProgress=null;captureTask=null;verifyTask=null;released=false;nextScan=DateTime.MinValue;}
   public void Dispose(){disposed=true;Reset();timer.Stop();timer.Dispose();}
-  void Later(Action action){if(disposed||owner.IsDisposed)return;try{owner.BeginInvoke(action);}catch{}}
+  // This log is bounded and contains only fixed event codes and timestamps.
+  // No selection, draft, clipboard, file path, window title or key data.
+  static void Trace(string code){
+   try{
+    var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AntigravityTextDrag");
+    Directory.CreateDirectory(dir);var path=Path.Combine(dir,"DropRecovery.log");
+    if(File.Exists(path)&&new FileInfo(path).Length>65536)File.WriteAllText(path,String.Empty);
+    File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+code+Environment.NewLine);
+   }catch{}
+  }
+  Task<T> Work<T>(Func<T> run){
+   if(Interlocked.Increment(ref workers)>2){Interlocked.Decrement(ref workers);return null;}
+   return Task.Factory.StartNew(()=>{try{return run();}finally{Interlocked.Decrement(ref workers);}},CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
+  }
+  void StartCapture(IntPtr dest,Point hit,bool late){
+   var src=source;var start=origin;
+   var progress=new Candidate();captureProgress=progress;
+   captureTask=Work(()=>Capture(src,start,dest,hit,late,progress));
+   nextScan=DateTime.UtcNow.AddMilliseconds(120);
+  }
+  void Fallback(Candidate c,string code){
+   Trace(code);
+   if(c!=null&&!String.IsNullOrWhiteSpace(c.Selected))
+    offer(c.Selected,"未能安全确认拖放，请先检查草稿，再复制或使用 TXT。");
+   else if(c!=null&&c.TextSurface)
+    offer(null,"未读取到原选区，请检查草稿；如需重试，Ctrl+C 后按 Ctrl+Alt+Shift+D。");
+   else notice("未能确认拖放结果；请检查草稿。");
+  }
   void Tick(){
-   if(disposed||!enable)return;
+   if(disposed||!enable||applying)return;
    bool down=Left();Point now=Cursor.Position;
-   if(recovering){if(down){Reset();recovering=false;}wasDown=down;return;}
    if(down&&!wasDown){
-    Reset();origin=now;source=Root(now);began=DateTime.UtcNow;
+    if(released)Trace("interrupted_by_new_press");
+    cycle++;Reset();origin=now;source=Root(now);began=DateTime.UtcNow;
     if(source==IntPtr.Zero||Pid(source)==(uint)Process.GetCurrentProcess().Id||IsTarget(source)||Modifier())source=IntPtr.Zero;
+   }
+   if(captureTask!=null&&captureTask.IsCompleted){
+    var finished=captureTask;captureTask=null;
+    if(finished.Status==TaskStatus.RanToCompletion)candidate=finished.Result;
+   }
+   if(released){
+    if(down||Modifier()){Reset();wasDown=down;return;}
+    if(verifyTask!=null&&verifyTask.IsCompleted){
+     var done=verifyTask;verifyTask=null;
+     var v=done.Status==TaskStatus.RanToCompletion?done.Result:null;
+     applying=true;
+     try{
+      if(v!=null&&v.Safe!=null)Apply(candidate,v.Safe,releasePoint);
+      else if(v!=null&&v.Fallback)Fallback(candidate,v.Code);
+      else Trace(v==null?"verify_exception":v.Code);
+     }catch{Fallback(candidate,"apply_exception");}
+     finally{applying=false;Reset();}
+    }else if(DateTime.UtcNow>=deadline){
+     // The worker may still be in a slow accessibility provider. Never paste late.
+     var partial=candidate??captureProgress;
+     if(partial!=null&&partial.Baseline!=null&&partial.Baseline.Window==destination&&Inside(partial.Baseline.Bounds,releasePoint))Fallback(partial,"verification_timeout");
+     else Trace("capture_timeout_no_confirmed_text");
+     Reset();
+    }else if(captureTask==null&&verifyTask==null){
+     if(candidate!=null){
+      var c=candidate;var p=releasePoint;var dest=destination;
+      verifyTask=Work(()=>VerifyFailure(c,dest,p));
+     }else{
+      StartCapture(destination,releasePoint,true);
+      if(captureTask==null){Trace("worker_limit");Reset();}
+     }
+    }
+    wasDown=down;return;
    }
    if(down&&source!=IntPtr.Zero){
     if(Modifier()||DateTime.UtcNow-began>TimeSpan.FromSeconds(20)){Reset();}
-    else if(candidate==null&&!busy&&DateTime.UtcNow>=nextScan&&(Math.Abs(now.X-origin.X)>8||Math.Abs(now.Y-origin.Y)>8)){
-     IntPtr target=Root(now);
-     // No selection read before the pointer has actually reached Antigravity.
-     if(target!=IntPtr.Zero&&target!=source&&IsTarget(target)){
-      var start=origin;var src=source;var hit=now;int token=epoch;
-      busy=true;nextScan=DateTime.UtcNow.AddMilliseconds(100);
-      Task.Factory.StartNew(()=>Capture(src,start,target,hit)).ContinueWith(task=>Later(()=>{
-       busy=false;if(epoch!=token||!Left()||!enable)return;
-       if(task.Status==TaskStatus.RanToCompletion&&task.Result!=null)candidate=task.Result;
-      }));
-     }
+    else if((candidate==null||String.IsNullOrWhiteSpace(candidate.Selected))&&captureTask==null&&DateTime.UtcNow>=nextScan&&(Math.Abs(now.X-origin.X)>8||Math.Abs(now.Y-origin.Y)>8)){
+     var dest=Root(now);
+     if(dest!=IntPtr.Zero&&dest!=source&&IsTarget(dest))StartCapture(dest,now,false);
     }
    }
-   if(!down&&wasDown){
-    var c=candidate;int token=epoch;candidate=null;source=IntPtr.Zero;
-    if(c!=null&&!Modifier()&&Root(now)==c.Baseline.Window&&Inside(c.Baseline.Element.Current.BoundingRectangle,now)&&DateTime.UtcNow-c.Captured<TimeSpan.FromSeconds(20)){
-     recovering=true;var released=now;
-     Task.Factory.StartNew(()=>VerifyFailure(c,released)).ContinueWith(task=>Later(()=>{
-      if(epoch!=token||!enable||Left()||!recovering){recovering=false;return;}
-      try{if(task.Status==TaskStatus.RanToCompletion&&task.Result!=null)Apply(c,task.Result,released);}catch{}finally{recovering=false;Reset();}
-     }));
+   if(!down&&wasDown&&source!=IntPtr.Zero){
+    var dest=Root(now);
+    if(!Modifier()&&dest!=IntPtr.Zero&&dest!=source&&IsTarget(dest)&&(Math.Abs(now.X-origin.X)>8||Math.Abs(now.Y-origin.Y)>8)){
+     // A release may happen before the background capture returns. Keep that
+     // result alive instead of invalidating it on mouse-up.
+     released=true;releasePoint=now;destination=dest;deadline=DateTime.UtcNow.AddSeconds(4);
+     if(candidate!=null&&candidate.Baseline!=null&&candidate.Baseline.Window!=dest)candidate=null;
+     if(candidate==null&&captureTask==null)StartCapture(dest,now,true);
+     Trace("release_candidate");
     }else Reset();
    }
    wasDown=down;
   }
+
   static Target FindTarget(IntPtr hwnd,Point point,bool requireInside=true){
    try{
     if(!IsTarget(hwnd)||Root(point)!=hwnd)return null;
@@ -107,14 +174,16 @@ namespace AntigravityTextDrag {
     object v,t;
     if(!match.TryGetCurrentPattern(ValuePattern.Pattern,out v)||!match.TryGetCurrentPattern(TextPattern.Pattern,out t))return null;
     var value=((ValuePattern)v).Current;
-    if(value.IsReadOnly||value.Value==null||value.Value.Length>Payload.Limit)return null;
+    string full=((TextPattern)t).DocumentRange.GetText(Payload.Limit+1);
+    if(value.IsReadOnly||full==null||full.Length>Payload.Limit)return null;
     var ranges=((TextPattern)t).GetSelection();
     bool noSel=ranges!=null&&ranges.Length<=1;
     if(noSel&&ranges.Length==1)noSel=String.IsNullOrEmpty(ranges[0].GetText(1));
-    return new Target(){Window=hwnd,Element=match,Value=value.Value,NoSelection=noSel};
+    return new Target(){Window=hwnd,Element=match,Value=full,NoSelection=noSel,Bounds=match.Current.BoundingRectangle};
    }catch{return null;}
   }
-  static string SelectionAt(IntPtr hwnd,Point pt){
+  static string SelectionAt(IntPtr hwnd,Point pt,out bool textSurface){
+   textSurface=false;
    try{
     if(Root(pt)!=hwnd)return null;
     var el=AutomationElement.FromPoint(new System.Windows.Point(pt.X,pt.Y));
@@ -123,7 +192,7 @@ namespace AntigravityTextDrag {
      if(props.ControlType==ControlType.Window)break;
      object o;
      if(el.TryGetCurrentPattern(TextPattern.Pattern,out o)){
-      var ranges=((TextPattern)o).GetSelection();
+      textSurface=true;var ranges=((TextPattern)o).GetSelection();
       if(ranges!=null&&ranges.Length==1){
        var range=ranges[0];bool originInside=false;
        foreach(var rect in range.GetBoundingRectangles())if(Inside(rect,pt)){originInside=true;break;}
@@ -135,39 +204,59 @@ namespace AntigravityTextDrag {
    }catch{}
    return null;
   }
-  static Candidate Capture(IntPtr src,Point start,IntPtr dest,Point hit){
+  static Candidate Capture(IntPtr src,Point start,IntPtr dest,Point hit,bool late,Candidate c){
    try{
-    if(!Left()||Modifier()||Root(hit)!=dest)return null;
-    var b=FindTarget(dest,hit,false);if(b==null||!b.NoSelection)return null;
-    string s=SelectionAt(src,start);
-    if(s==null||!Left()||Modifier())return null;
-    return new Candidate(){Baseline=b,Selected=s,Captured=DateTime.UtcNow};
-   }catch{return null;}
+    if(Modifier()||Root(hit)!=dest||!IsTarget(dest))return c;
+    bool held=!late&&Left();
+    var b=FindTarget(dest,hit,false);
+    c.Baseline=b;
+    c.PreRelease=held&&Left()&&b!=null&&!Modifier();
+    bool textSurface;
+    c.Selected=SelectionAt(src,start,out textSurface);
+    c.TextSurface=textSurface;c.SelectionBeforeRelease=c.PreRelease&&Left()&&!Modifier();
+    return c;
+   }catch{return c;}
   }
-  static Target VerifyFailure(Candidate c,Point released){
+  internal static bool SafeBeforeRelease(bool observedBeforeRelease,bool same,bool unchanged,bool noSelection){
+   return observedBeforeRelease&&same&&unchanged&&noSelection;
+  }
+  internal static bool ShouldOfferLate(bool hasText,bool textSurface,bool alreadyPresent){return !alreadyPresent&&(hasText||textSurface);}
+  static Verdict VerifyFailure(Candidate c,IntPtr destination,Point released){
    try{
-    // Native drag is allowed to finish first. Any changed draft is a success/ambiguity:
-    // do not write anything in either case.
     Thread.Sleep(300);
-    if(Left()||Modifier()||Root(Cursor.Position)!=c.Baseline.Window)return null;
-    var a=FindTarget(c.Baseline.Window,released);
-    if(a==null||!Eligible(c.Baseline.Value,a.Value,c.Selected,Same(c.Baseline.Element,a.Element),a.NoSelection,true))return null;
-    Thread.Sleep(120);
-    var b=FindTarget(c.Baseline.Window,released);
-    if(b==null||!Eligible(c.Baseline.Value,b.Value,c.Selected,Same(c.Baseline.Element,b.Element),b.NoSelection,true))return null;
-    return b;
-   }catch{return null;}
+    if(Left()||Modifier())return new Verdict(null,false,"verification_interrupted");
+    var a=FindTarget(destination,released);
+    bool hasText=!String.IsNullOrWhiteSpace(c.Selected);
+    bool wasInside=c.Baseline!=null&&c.Baseline.Window==destination&&Inside(c.Baseline.Bounds,released);
+    if(a==null)return new Verdict(null,wasInside&&hasText,"target_unreadable");
+    bool before=c.PreRelease&&c.Baseline!=null&&c.Baseline.Window==destination&&Same(c.Baseline.Element,a.Element);
+    if(before&&!String.Equals(Canon(c.Baseline.Value),Canon(a.Value),StringComparison.Ordinal))return new Verdict(null,false,"native_draft_changed");
+    if(!before){
+     // A snapshot taken after mouse-up cannot prove failure. Never auto-paste.
+     if(!ShouldOfferLate(hasText,c.TextSurface,hasText&&Canon(a.Value).IndexOf(Canon(c.Selected),StringComparison.Ordinal)>=0))return new Verdict(null,false,"late_capture_no_action");
+     return new Verdict(null,ShouldOfferLate(hasText,c.TextSurface,false),"late_capture_manual_only");
+    }
+    Thread.Sleep(150);
+    var b=FindTarget(destination,released);
+    if(b==null||!Same(a.Element,b.Element))return new Verdict(null,hasText,"target_changed");
+    if(!String.Equals(Canon(a.Value),Canon(b.Value),StringComparison.Ordinal))return new Verdict(null,false,"native_draft_changed");
+    if(!hasText)return new Verdict(null,c.TextSurface,"source_selection_unavailable");
+    if(!SafeBeforeRelease(before&&c.SelectionBeforeRelease,true,true,a.NoSelection&&b.NoSelection&&c.Baseline.NoSelection))return new Verdict(null,true,"selection_unsafe");
+    return new Verdict(b,false,"verified_unchanged");
+   }catch{return new Verdict(null,c.Selected!=null&&c.Baseline!=null&&Inside(c.Baseline.Bounds,released),"verify_exception");}
   }
+
   static bool FocusedInside(AutomationElement el){
    try{var f=AutomationElement.FocusedElement;for(int i=0;i<8&&f!=null;i++){if(Same(f,el))return true;f=TreeWalker.ControlViewWalker.GetParent(f);}return false;}catch{return false;}
   }
   void Apply(Candidate c,Target checkedTarget,Point released){
    // Last input-state check immediately before touching the composer.
-   if(Left()||Modifier()||Root(Cursor.Position)!=checkedTarget.Window)return;
+   if(Left()||Modifier()||Root(Cursor.Position)!=checkedTarget.Window){Fallback(c,"cursor_or_input_changed");return;}
    var current=FindTarget(checkedTarget.Window,released);
-   if(current==null||!Eligible(c.Baseline.Value,current.Value,c.Selected,Same(current.Element,checkedTarget.Element),current.NoSelection,true))return;
-   var wanted=Append(current.Value,c.Selected);
-   if(wanted.Length>Payload.Limit){offer(c.Selected,"文字过长，未自动插入。");return;}
+   if(current==null){Fallback(c,"target_unreadable_before_paste");return;}
+   if(!Eligible(c.Baseline.Value,current.Value,c.Selected,Same(current.Element,checkedTarget.Element),current.NoSelection,true)){if(String.Equals(Canon(c.Baseline.Value),Canon(current.Value),StringComparison.Ordinal))Fallback(c,"target_unsafe_before_paste");return;}
+   var wanted=Append(current.Value.TrimEnd((char)10,(char)13),c.Selected);
+   if(wanted.Length>Payload.Limit){Trace("draft_limit");offer(c.Selected,"文字过长，未自动插入。");return;}
    // Paste is the supported native editor input path. The UIA ValuePattern
    // exists but the installed app's contenteditable ignored SetValue in a
    // disposable test. Never issue Enter, nor paste until focus and unchanged
@@ -176,30 +265,31 @@ namespace AntigravityTextDrag {
    uint ownSequence=0;
    bool attempted=false;
    try{
-    if(RootWindow(GetForegroundWindow())!=current.Window)SetForegroundWindow(current.Window);
+    if(RootWindow(GetForegroundWindow())!=current.Window){Fallback(c,"focus_changed");return;}
     current.Element.SetFocus();
     Thread.Sleep(75);
     if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()){
      offer(c.Selected,"未确认输入焦点，已保留文字卡片。");return;
     }
     var focused=FindTarget(current.Window,released);
-    if(focused==null||!Eligible(current.Value,focused.Value,c.Selected,Same(focused.Element,current.Element),focused.NoSelection,true))return;
-    if(current.Value.Length>0)System.Windows.Forms.SendKeys.SendWait("^{END}");
-    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier())return;
+    if(focused==null){Fallback(c,"focused_target_unreadable");return;} if(!Eligible(current.Value,focused.Value,c.Selected,Same(focused.Element,current.Element),focused.NoSelection,true)){if(String.Equals(Canon(current.Value),Canon(focused.Value),StringComparison.Ordinal))Fallback(c,"focused_target_unsafe");return;}
+    if(current.Value.TrimEnd((char)10,(char)13).Length>0)System.Windows.Forms.SendKeys.SendWait("^{END}");
+    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()){Fallback(c,"focus_or_input_changed");return;}
     // Snapshot the existing clipboard object without inspecting its contents.
     old=System.Windows.Forms.Clipboard.GetDataObject();
     uint beforeClipboard=GetClipboardSequenceNumber();
-    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()||GetClipboardSequenceNumber()!=beforeClipboard)return;
+    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()||GetClipboardSequenceNumber()!=beforeClipboard){Fallback(c,"clipboard_or_focus_changed");return;}
     System.Windows.Forms.Clipboard.SetText(c.Selected,TextDataFormat.UnicodeText);
     ownSequence=GetClipboardSequenceNumber();
-    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier())return;
+    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()){Fallback(c,"focus_or_input_changed");return;}
     var last=FindTarget(current.Window,released);
-    if(last==null||!Eligible(current.Value,last.Value,c.Selected,Same(last.Element,current.Element),last.NoSelection,true))return;
+    if(last==null){Fallback(c,"last_target_unreadable");return;} if(!Eligible(current.Value,last.Value,c.Selected,Same(last.Element,current.Element),last.NoSelection,true)){if(String.Equals(Canon(current.Value),Canon(last.Value),StringComparison.Ordinal))Fallback(c,"last_target_unsafe");return;}
+    if(RootWindow(GetForegroundWindow())!=current.Window||!FocusedInside(current.Element)||Left()||Modifier()||GetClipboardSequenceNumber()!=ownSequence){Fallback(c,"final_focus_or_clipboard_changed");return;}
     attempted=true;
     System.Windows.Forms.SendKeys.SendWait("^v");
     Thread.Sleep(400);
    }catch{
-    if(!attempted)offer(c.Selected,"未能安全粘贴，已保留文字卡片。");
+    if(!attempted)Fallback(c,"paste_setup_exception"); else Trace("paste_exception_after_attempt"); 
    }finally{
     if(ownSequence!=0){
      try{
@@ -211,16 +301,17 @@ namespace AntigravityTextDrag {
     }
    }
    if(!attempted)return;
+   Trace("paste_attempted_once"); int pasteCycle=cycle;
 
    var verify=new System.Windows.Forms.Timer(){Interval=350};
    verify.Tick+=(s,e)=>{
-    verify.Stop();verify.Dispose();
+    verify.Stop();verify.Dispose(); if(pasteCycle!=cycle||!enable||Left()||disposed)return;
     try{var after=FindTarget(current.Window,released);
-     if(after!=null&&Same(after.Element,current.Element)&&(String.Equals(Canon(after.Value),Canon(wanted),StringComparison.Ordinal)||(Canon(current.Value)=="\n"&&String.Equals(Canon(after.Value),Canon(c.Selected),StringComparison.Ordinal)))){notice("已补救插入文字，未发送。");return;}
+     if(after!=null&&Same(after.Element,current.Element)&&(String.Equals(Canon(after.Value).TrimEnd((char)10),Canon(wanted).TrimEnd((char)10),StringComparison.Ordinal)||(Canon(current.Value)=="\n"&&String.Equals(Canon(after.Value),Canon(c.Selected),StringComparison.Ordinal))) ){Trace("paste_confirmed");notice("已补救插入文字，未发送。");return;}
      // If the value changed unexpectedly, avoid more writing and don't duplicate.
      if(after!=null&&Same(after.Element,current.Element)&&String.Equals(Canon(after.Value),Canon(current.Value),StringComparison.Ordinal))offer(c.Selected,"原输入框未接受写入，已保留文字卡片，点击复制后粘贴。");
-     else notice("无法确认补救结果，未重复插入。");
-    }catch{notice("无法确认补救结果，未重复插入。");}
+     else Fallback(c,"paste_result_uncertain");
+    }catch{Fallback(c,"paste_result_unreadable");}
    };
    verify.Start();
   }

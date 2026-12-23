@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "windows-text-drag",
   "displayName": "Windows 文字快捷拖拽",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Windows selected-text drag companion with guarded draft recovery; local only, never sends.",
   "logo": "assets/icon.png"
 }

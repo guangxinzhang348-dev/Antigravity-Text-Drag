@@ -50,6 +50,7 @@ namespace AntigravityTextDrag {
    menu.Items.Add("使用剪贴板文字（Ctrl+Alt+Shift+D）",null,(s,e)=>CaptureClipboard());
    menu.Items.Add("打开保存的 TXT 文件夹",null,(s,e)=>{var d=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AntigravityTextDrag","Attachments");Directory.CreateDirectory(d);Process.Start("explorer.exe",d);});
    menu.Items.Add("退出文字拖拽助手",null,(s,e)=>{quitting=true;Close();});
+   menu.Items.Insert(menu.Items.Count-1,new ToolStripMenuItem("打开拖放诊断日志",null,(s,e)=>{var p=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AntigravityTextDrag","DropRecovery.log");if(System.IO.File.Exists(p))Process.Start("notepad.exe","\""+p+"\"");else tray.ShowBalloonTip(2500,"Antigravity 文字拖拽","暂无拖放诊断记录。",ToolTipIcon.Info);}));
    tray=new NotifyIcon(){Icon=appIcon,Text="Antigravity 文字拖拽助手",Visible=true,ContextMenuStrip=menu};
    tray.DoubleClick+=(s,e)=>CaptureClipboard();
    var h=Handle; recovery=new DropRecovery(this,(value,issue)=>Display(value,issue),message=>tray.ShowBalloonTip(1600,"Antigravity 文字拖拽",message,ToolTipIcon.Info));
@@ -122,13 +123,13 @@ namespace AntigravityTextDrag {
     DataObject payload;
     if(asFile){payload=Payload.File(Payload.SaveAttachment(value));}else{payload=Payload.Text(value);}
     var result=control.DoDragDrop(payload,DragDropEffects.Copy|DragDropEffects.Link);
-    if(result!=DragDropEffects.None)ClearAndHide();else hint.Text="未接受拖放。可改拖 TXT，或复制后按 Ctrl+V。";
+    if(result!=DragDropEffects.None&&asFile)ClearAndHide();else if(result!=DragDropEffects.None)hint.Text="请确认输入框是否收到文字；若未收到，可复制后粘贴或拖入 TXT。";else hint.Text="未接受拖放。可改拖 TXT，或复制后按 Ctrl+V。";
    }catch{hint.Text="拖放未完成。可使用复制后粘贴。";}
   }
  }
  static class Program {
   [STAThread] static int Main(string[] args){ if(args.Length==1&&args[0]=="--startup-status") return (int)Startup.GetState(); if(args.Length==1&&args[0]=="--enable-startup") return Startup.SetEnabled(true)?0:20; if(args.Length==1&&args[0]=="--disable-startup") return Startup.SetEnabled(false)?0:20;
-   if(args.Length==1&&args[0]=="--self-test"){ if(!Startup.SelfTest())return 16;
+   if(args.Length==1&&args[0]=="--self-test"){ if(!Startup.SelfTest())return 16; if(DropRecovery.SafeBeforeRelease(false,true,true,true)||DropRecovery.SafeBeforeRelease(true,false,true,true)||DropRecovery.SafeBeforeRelease(true,true,false,true)||DropRecovery.SafeBeforeRelease(true,true,true,false)||!DropRecovery.SafeBeforeRelease(true,true,true,true))return 17; if(!DropRecovery.ShouldOfferLate(true,false,false)||!DropRecovery.ShouldOfferLate(false,true,false)||DropRecovery.ShouldOfferLate(true,true,true)||DropRecovery.ShouldOfferLate(false,false,false))return 18;
     string sample="测试文字："+"\r\n"+"第二行 🚀";
     var x=Payload.Text(sample);if((string)x.GetData(DataFormats.UnicodeText)!=sample)return 2;
     if(x.GetDataPresent(DataFormats.FileDrop)) return 3;
