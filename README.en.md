@@ -40,7 +40,7 @@ Normal selected text is processed locally in memory. Explicit TXT export writes 
 
 Tested with synthetic text on Windows x64 and Antigravity Desktop 2.43.0, including Chinese, multiline text, emoji, and appending to a test draft. Other applications, versions, custom install paths, very fast gestures, and Windows architectures are not guaranteed. Text size is capped at 262,144 characters. The default target executable is under `%LOCALAPPDATA%\Programs\antigravity`.
 
-**Experimental:** version 1.1.0 uses UI Automation ValuePattern to compare drafts. Some rich-text/multiparagraph composers can expose an incomplete value, so recovery cannot be guaranteed to identify every success or failure correctly. Disable automatic recovery for important unsaved drafts and use manual copy instead. The project does not modify image compression, manage accounts, or interact with quotas.
+**Experimental:** version 1.1.0 uses UI Automation ValuePattern to compare drafts. Some rich-text/multiparagraph composers can expose an incomplete value, so recovery cannot be guaranteed to identify every success or failure correctly. Disable automatic recovery for important unsaved drafts and use manual copy instead.
 
 ## Build
 
