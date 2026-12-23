@@ -1,6 +1,8 @@
 # Antigravity Text Drag for Windows
 
-[简体中文](README.md) · MIT License · v1.1.0 · Windows x64
+[简体中文](README.md) · MIT License · v1.1.1 · Windows x64
+
+<img src="assets/icon.png" alt="Antigravity Text Drag" width="96" />
 
 A lightweight, unofficial Windows tray companion that helps you move selected text into the Google Antigravity Desktop composer. It can attempt one guarded paste when an ordinary external text drop appears to have failed, without sending the prompt.
 
@@ -10,6 +12,7 @@ A lightweight, unofficial Windows tray companion that helps you move selected te
 - **Text card:** Ctrl+Alt+D opens a draggable card from the current accessible text selection.
 - **Clipboard fallback:** copy text yourself (Ctrl+C), then press Ctrl+Alt+Shift+D.
 - **TXT fallback:** drag the TXT button on the card to create a UTF-8 file attachment.
+- **Optional login startup:** toggle the checked startup option in the tray menu. Disabled by default for new installations.
 - **Tray controls:** disable automatic recovery, use manual features, or exit.
 - No account, API key, telemetry service, client patch, CDP injection, or automatic message submission.
 
@@ -22,6 +25,10 @@ For optional official Antigravity Sidecar lifecycle integration, download and ex
 ## Usage
 
 First select some non-sensitive external text, then drag the existing selection onto Antigravity's composer. Check the resulting draft yourself before sending. If the source application cannot expose an accessible selection, use the explicit text card or clipboard shortcut. If the card's native text drop is rejected, use its copy button or TXT fallback.
+
+## Optional Windows login startup
+
+Place the executable in a durable directory first. Right-click the tray icon and toggle the startup option. This manages only the app's own current-user Run value, does not elevate or modify other startup entries, and refuses to overwrite a matching name that points to another installation. Windows Startup Apps may separately disable an entry. Turn it off before moving or uninstalling the executable. A single-instance mutex prevents duplicate helpers if Sidecar also launches it.
 
 ## Implementation
 
@@ -37,7 +44,7 @@ Tested with synthetic text on Windows x64 and Antigravity Desktop 2.43.0, includ
 
 ## Build
 
-Run `.\Build.ps1` on Windows with .NET Framework 4.x and its C# compiler. It builds the two files in `src/` to `build/AntigravityTextDrag.exe` and runs the internal self-test. The shipped executable and source are from v1.1.0; the standalone distribution documentation and installation script are new packaging.
+Run `.\Build.ps1` on Windows with .NET Framework 4.x and its C# compiler. It builds the C# files in `src/` to `build/AntigravityTextDrag.exe` and runs the internal self-test. Version 1.1.1 builds on v1.1.0 and adds the icon and opt-in startup toggle via Startup.cs, without the image mode.
 
 Please report problems in GitHub Issues with versions, reproducible steps and redacted screenshots. Do not share private chat content, paths, credentials, or clipboard contents.
 

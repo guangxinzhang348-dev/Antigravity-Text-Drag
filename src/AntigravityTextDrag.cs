@@ -26,7 +26,7 @@ namespace AntigravityTextDrag {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mod,uint vk);
   [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
   const int WM_HOTKEY=0x312; const uint MOD_ALT=1,MOD_CONTROL=2,MOD_SHIFT=4,MOD_NOREPEAT=0x4000;
-  readonly NotifyIcon tray; readonly Label hint, card; readonly Button fileDrag, copy, hide;
+  readonly NotifyIcon tray; readonly Icon appIcon; readonly Label hint, card; readonly Button fileDrag, copy, hide;
   string selected; Point down; bool armed, fileArmed; int captureToken; bool selectionBusy; bool quitting;
   bool selHotkey,clipHotkey; DropRecovery recovery;
   public TrayApp(){
@@ -46,18 +46,18 @@ namespace AntigravityTextDrag {
    card.MouseUp+=(s,e)=>armed=false; fileDrag.MouseUp+=(s,e)=>armed=false;
    hide.Click+=(s,e)=>ClearAndHide();
    copy.Click+=(s,e)=>{if(selected==null)return;try{Clipboard.SetText(selected,TextDataFormat.UnicodeText);ClearAndHide();}catch{hint.Text="剪贴板暂不可用，请重试。";}};
-   var menu=new ContextMenuStrip(); var autoItem=new ToolStripMenuItem("普通文字拖放失败时自动补救"){CheckOnClick=true,Checked=true}; menu.Items.Add(autoItem); autoItem.CheckedChanged+=(s,e)=>{if(recovery!=null)recovery.Enabled=autoItem.Checked;};
+   appIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Information; Icon=appIcon; var menu=new ContextMenuStrip(); var startupItem=new ToolStripMenuItem("开机自启（Windows 登录时）"){CheckOnClick=false}; menu.Items.Add(startupItem); Action refreshStartup=()=>{var st=Startup.GetState();startupItem.Checked=st==Startup.State.On;startupItem.Enabled=st==Startup.State.On||st==Startup.State.Off;startupItem.Text=st==Startup.State.OtherPath?"开机自启（其他安装路径）":st==Startup.State.Error?"开机自启（不可读）":"开机自启（Windows 登录时）";}; startupItem.Click+=(s,e)=>{bool desired=!startupItem.Checked; if(!Startup.SetEnabled(desired))tray.ShowBalloonTip(2500,"Antigravity 文字拖拽","未能改变开机自启设置。",ToolTipIcon.Warning); refreshStartup();};menu.Opening+=(s,e)=>refreshStartup(); refreshStartup(); var autoItem=new ToolStripMenuItem("普通文字拖放失败时自动补救"){CheckOnClick=true,Checked=true}; menu.Items.Add(autoItem); autoItem.CheckedChanged+=(s,e)=>{if(recovery!=null)recovery.Enabled=autoItem.Checked;};
    menu.Items.Add("使用剪贴板文字（Ctrl+Alt+Shift+D）",null,(s,e)=>CaptureClipboard());
    menu.Items.Add("打开保存的 TXT 文件夹",null,(s,e)=>{var d=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AntigravityTextDrag","Attachments");Directory.CreateDirectory(d);Process.Start("explorer.exe",d);});
    menu.Items.Add("退出文字拖拽助手",null,(s,e)=>{quitting=true;Close();});
-   tray=new NotifyIcon(){Icon=SystemIcons.Information,Text="Antigravity 文字拖拽助手",Visible=true,ContextMenuStrip=menu};
+   tray=new NotifyIcon(){Icon=appIcon,Text="Antigravity 文字拖拽助手",Visible=true,ContextMenuStrip=menu};
    tray.DoubleClick+=(s,e)=>CaptureClipboard();
    var h=Handle; recovery=new DropRecovery(this,(value,issue)=>Display(value,issue),message=>tray.ShowBalloonTip(1600,"Antigravity 文字拖拽",message,ToolTipIcon.Info));
    selHotkey=RegisterHotKey(h,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,0x44);
    clipHotkey=RegisterHotKey(h,2,MOD_CONTROL|MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,0x44);
    if(!selHotkey||!clipHotkey){tray.ShowBalloonTip(4500,"文字拖拽助手","快捷键发生冲突："+(!selHotkey?" Ctrl+Alt+D":"")+(!clipHotkey?" Ctrl+Alt+Shift+D":"")+"；仍可从托盘读取手动复制的文字。",ToolTipIcon.Warning);}
    FormClosing+=(s,e)=>{if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;ClearAndHide();}};
-   FormClosed+=(s,e)=>{if(recovery!=null)recovery.Dispose();UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);tray.Visible=false;tray.Dispose();Application.ExitThread();};
+   FormClosed+=(s,e)=>{if(recovery!=null)recovery.Dispose();UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);tray.Visible=false;tray.Dispose();appIcon.Dispose();Application.ExitThread();};
   }
   protected override bool ShowWithoutActivation{get{return true;}}
   protected override void WndProc(ref Message m){
@@ -127,8 +127,8 @@ namespace AntigravityTextDrag {
   }
  }
  static class Program {
-  [STAThread] static int Main(string[] args){
-   if(args.Length==1&&args[0]=="--self-test"){
+  [STAThread] static int Main(string[] args){ if(args.Length==1&&args[0]=="--startup-status") return (int)Startup.GetState(); if(args.Length==1&&args[0]=="--enable-startup") return Startup.SetEnabled(true)?0:20; if(args.Length==1&&args[0]=="--disable-startup") return Startup.SetEnabled(false)?0:20;
+   if(args.Length==1&&args[0]=="--self-test"){ if(!Startup.SelfTest())return 16;
     string sample="测试文字："+"\r\n"+"第二行 🚀";
     var x=Payload.Text(sample);if((string)x.GetData(DataFormats.UnicodeText)!=sample)return 2;
     if(x.GetDataPresent(DataFormats.FileDrop)) return 3;

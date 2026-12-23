@@ -1,6 +1,6 @@
-# Optional per-user installation of v1.1.0 using official Antigravity CLI.
+# Optional per-user installation of v1.1.1 using official Antigravity CLI.
 [CmdletBinding()]
-param([switch]$PrepareOnly,[string]$Destination = (Join-Path $env:LOCALAPPDATA 'AntigravityTextDrag\versions\1.1.0'))
+param([switch]$PrepareOnly,[string]$Destination = (Join-Path $env:LOCALAPPDATA 'AntigravityTextDrag\versions\1.1.1'))
 $ErrorActionPreference = 'Stop'
 $source = $PSScriptRoot
 $destinationFull = [IO.Path]::GetFullPath($Destination)

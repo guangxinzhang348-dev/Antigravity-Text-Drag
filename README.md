@@ -1,6 +1,8 @@
 # Antigravity Text Drag | Windows 文字快捷拖拽
 
-[English](README.en.md) · MIT License · v1.1.0 · Windows x64
+[English](README.en.md) · MIT License · v1.1.1 · Windows x64
+
+<img src="assets/icon.png" alt="Antigravity Text Drag" width="96" />
 
 **让选中的文字像文件一样拖到 Antigravity 对话框里。** 这是一个非官方、轻量的 Windows 本地托盘助手。它为 Google Antigravity Desktop 添加选中文字的快捷拖放，并在部分原生文字拖放未生效的情况下尝试补救。不需要修改 Antigravity 安装文件，不需要 API 密钥，不自动发送消息。
 
@@ -16,6 +18,7 @@
 | 快捷文字卡片 | Ctrl+Alt+D 读取当前选区，弹出浮动文字卡片，可直接拖放。 |
 | 手动复制兼容模式 | Ctrl+C 后按 Ctrl+Alt+Shift+D，从剪贴板取出本次主动复制的文字。 |
 | TXT 附件 | 在浮动卡片中拖动「拖入 TXT」，生成 UTF-8 TXT 文件作为附件；不修改原文。 |
+| 开机自启 | 从托盘菜单勾选或取消「开机自启（Windows 登录时）」，当前用户生效。新安装默认关闭。 |
 | 托盘控制 | 可关闭自动补救，仍保留手动卡片、复制和 TXT 功能。 |
 | 保留草稿与剪贴板 | 补救前检查草稿、目标和输入焦点；尝试恢复原剪贴板，不主动重试或自动发送。 |
 
@@ -64,6 +67,12 @@ Windows 托盘助手可以通过 Antigravity 的本地 Sidecar 机制启动。�
 
 若源应用不提供可访问选区、快速拖放被漏检或文字卡片未被原生输入框接收，可以使用「复制文字」后 Ctrl+V，或使用 TXT 附件。
 
+## 开机自启（可选）
+
+先把 EXE 放在长期使用的位置，再右键通知区域图标，勾选「开机自启（Windows 登录时）」。取消勾选即可关闭。仅添加或移除本应用当前用户的 Windows Run 项，不需要管理员权限，不修改其他启动项；同名条目指向其他安装路径时会拒绝覆盖。Windows 任务管理器也可能单独禁用启动项。若以后移动 EXE，请先关闭自启，再在新位置开启。卸载前关闭自启。
+
+Sidecar 启动与 Windows 自启可同时使用，单实例锁会阻止两个助手同时运行。
+
 ## 技术原理
 
 项目使用 C# / WinForms、Windows UI Automation 和本地剪贴板。
@@ -86,7 +95,7 @@ Windows 托盘助手可以通过 Antigravity 的本地 Sidecar 机制启动。�
 - 目标为默认安装路径 `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`，且需要唯一可读的消息输入框。若目标控件变化、源选区不可读或候选拖动不成立，会安全跳过。
 - 支持最长 262,144 字符的文字处理；不会自动拆分长文字。
 - **实验性功能**：1.1.0 通过目标 ValuePattern 判断草稿变化，某些多段落富文本编辑器的可访问性值可能不完整。不能保证所有情况下准确识别原生成功或失败；重要草稿建议先关闭自动补救，使用显式卡片或手动复制。不要在含重要未保存草稿的窗口内首次试用。
-- 本版本仅为文字拖放 1.1.0；不包含原图模式、图像压缩修改或任何账号/额度功能。
+- 本版本是文字拖放 1.1.1；不包含原图模式、图像压缩修改或任何账号/额度功能。
 
 ## 从源码编译
 
@@ -96,7 +105,7 @@ Windows 托盘助手可以通过 Antigravity 的本地 Sidecar 机制启动。�
 .\Build.ps1
 ```
 
-输出 `build\AntigravityTextDrag.exe`，脚本会运行 `--self-test`。源码有两部分：`src/AntigravityTextDrag.cs`（卡片、托盘与入口）和 `src/DropRecovery.cs`（防护式自动补救）。发布包包含未经改动的 1.1.0 备份源码和可执行文件；安装脚本和文档是面向其他机器的新增分发材料。
+输出 `build\AntigravityTextDrag.exe`，脚本会运行 `--self-test`。主要源码：`src/AntigravityTextDrag.cs`（卡片、托盘与入口）和 `src/DropRecovery.cs`（防护式自动补救）。1.1.1 基于文字拖放 1.1.0，增加应用图标和自启开关，新增 Startup.cs；不含原图模式。安装脚本和文档已同步更新。
 
 ## 测试与问题反馈
 
